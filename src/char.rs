@@ -12,7 +12,7 @@ pub fn is_json5_whitespace(c: char) -> bool {
     matches!(
         c,
         '\u{0009}'..='\u{000D}' | '\u{0020}' | '\u{00A0}' | '\u{2028}' | '\u{2029}' | '\u{FEFF}'
-    ) || SPACE_SEPARATOR.contains_char(c)
+    ) || (!c.is_ascii() && SPACE_SEPARATOR.contains_char(c))
 }
 
 /// <https://262.ecma-international.org/5.1/#sec-7.3>
@@ -24,8 +24,12 @@ pub fn is_json5_line_terminator(c: char) -> bool {
 /// <https://262.ecma-international.org/5.1/#sec-7.6>
 #[must_use]
 pub fn is_json5_identifier_start(c: char) -> bool {
-    matches!(c, '$' | '_')
-        || UPPERCASE_LETTER.contains_char(c)
+    // Most characters are ASCII, and don't need the more expensive lookups.
+    if c.is_ascii() {
+        return matches!(c, '$' | '_' | 'A'..='Z' | 'a'..='z');
+    }
+
+    UPPERCASE_LETTER.contains_char(c)
         || LOWERCASE_LETTER.contains_char(c)
         || TITLECASE_LETTER.contains_char(c)
         || MODIFIER_LETTER.contains_char(c)
@@ -36,6 +40,10 @@ pub fn is_json5_identifier_start(c: char) -> bool {
 /// <https://262.ecma-international.org/5.1/#sec-7.6>
 #[must_use]
 pub fn is_json5_identifier(c: char) -> bool {
+    if c.is_ascii() {
+        return is_json5_identifier_start(c) || c.is_ascii_digit();
+    }
+
     is_json5_identifier_start(c)
         || matches!(c, '\u{200C}' | '\u{200D}')
         || NONSPACING_MARK.contains_char(c)

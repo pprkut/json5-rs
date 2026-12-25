@@ -604,6 +604,29 @@ fn comments() {
     assert_eq!(from_str::<()>("null /*"), Err(err(EofParsingComment)))
 }
 
+// https://262.ecma-international.org/5.1/#sec-7.2
+// https://262.ecma-international.org/5.1/#sec-7.6
+#[test]
+fn ascii_characters() {
+    for c in '\0'..='\x7F' {
+        assert_eq!(
+            from_str::<bool>(&format!("{c}true")).is_ok(),
+            matches!(c, '\t' | '\n' | '\x0B' | '\x0C' | '\r' | ' '),
+            "whitespace: {c:?}"
+        );
+        assert_eq!(
+            from_str::<HashMap<String, ()>>(&format!("{{{c}: null}}")).is_ok(),
+            c.is_ascii_alphabetic() || matches!(c, '$' | '_'),
+            "start of an identifier: {c:?}"
+        );
+        assert_eq!(
+            from_str::<HashMap<String, ()>>(&format!("{{a{c}b: null}}")).is_ok(),
+            c.is_ascii_alphanumeric() || matches!(c, '$' | '_'),
+            "part of an identifier: {c:?}"
+        );
+    }
+}
+
 #[test]
 fn bytes() {
     assert_eq!(from_str("'4a534f4e35'"), Ok(ByteBuf::from("JSON5")));
