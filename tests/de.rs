@@ -829,3 +829,26 @@ fn enum_representations() {
         );
     }
 }
+
+#[test]
+fn non_ascii_characters() {
+    assert_eq!(from_str("'é'"), Ok("é"));
+    assert_eq!(from_str(r#"'é"é'"#), Ok("é\"é"));
+    assert_eq!(from_str(r"'é\'é\né'"), Ok("é'é\né".to_owned()));
+    assert_eq!(from_str("'é\\é\\\u{2028}é'"), Ok("ééé".to_owned()));
+    assert_eq!(
+        from_str("\u{A0}\u{3000} // é\u{2028}/* é*é **/\u{FEFF}0"),
+        Ok(0)
+    );
+    assert_eq!(
+        from_str("{aé: 0, éa: 1, aéa\u{A0}: 2}"),
+        Ok(HashMap::from([("aé", 0), ("éa", 1), ("aéa", 2)]))
+    );
+    assert_eq!(
+        from_str::<String>("'é\n'"),
+        Err(err_at(0, 2, LineTerminatorInString))
+    );
+    assert_eq!(from_str::<String>("'é"), Err(err(EofParsingString)));
+    assert_eq!(from_str::<()>("/* é"), Err(err(EofParsingComment)));
+    assert_eq!(from_str::<u32>("0é"), Err(err_at(0, 1, TrailingCharacters)));
+}

@@ -1,4 +1,4 @@
-use std::{fmt::Display, iter::Peekable, ops::Deref, str::CharIndices};
+use std::{fmt::Display, ops::Deref};
 
 use serde::{Deserialize, de::Visitor, forward_to_deserialize_any};
 
@@ -44,7 +44,8 @@ pub fn from_str<'de, T: Deserialize<'de>>(input: &'de str) -> Result<T> {
 /// [`Deserialize`].
 pub struct Deserializer<'de> {
     input: &'de str,
-    char_indices: Peekable<CharIndices<'de>>,
+    /// The byte offset of the next character. Always lies on a character boundary.
+    offset: usize,
 }
 
 impl<'de> Deserializer<'de> {
@@ -55,22 +56,41 @@ impl<'de> Deserializer<'de> {
     )]
     #[must_use]
     pub fn from_str(input: &'de str) -> Self {
-        Self {
-            input,
-            char_indices: input.char_indices().peekable(),
-        }
+        Self { input, offset: 0 }
     }
 }
 
 impl<'de> Deserializer<'de> {
     #[inline]
     fn next(&mut self) -> Option<(usize, char)> {
-        self.char_indices.next()
+        let (offset, c) = self.peek()?;
+        self.offset += c.len_utf8();
+        Some((offset, c))
     }
 
     #[inline]
     fn peek(&mut self) -> Option<(usize, char)> {
-        self.char_indices.peek().copied()
+        let b = self.peek_byte()?;
+        let c = if b.is_ascii() {
+            char::from(b)
+        } else {
+            self.input[self.offset..].chars().next()?
+        };
+        Some((self.offset, c))
+    }
+
+    #[inline]
+    fn peek_byte(&self) -> Option<u8> {
+        self.input.as_bytes().get(self.offset).copied()
+    }
+
+    /// Skip bytes for as long as they match.
+    ///
+    /// To not stop in the middle of a character, `f` has to return the same for all non-ASCII bytes.
+    #[inline]
+    fn skip_bytes_while(&mut self, f: impl Fn(u8) -> bool) {
+        let rest = &self.input.as_bytes()[self.offset..];
+        self.offset += rest.iter().position(|&b| !f(b)).unwrap_or(rest.len());
     }
 
     #[inline]
@@ -137,43 +157,45 @@ impl<'de> Deserializer<'de> {
     // https://spec.json5.org/#white-space
     #[inline]
     fn skip_whitespace(&mut self) -> Result<()> {
-        match self.peek() {
+        match self.peek_byte() {
             // Most of the time, there's nothing to skip.
-            Some((_, '!'..='.' | '0'..='~')) | None => Ok(()),
+            Some(b'!'..=b'.' | b'0'..=b'~') | None => Ok(()),
             _ => self.skip_whitespace_and_comments(),
         }
     }
 
     fn skip_whitespace_and_comments(&mut self) -> Result<()> {
-        while let Some((_, c)) = self.peek() {
-            match c {
-                _ if crate::char::is_json5_whitespace(c) => {
-                    self.next();
-                }
-                '/' => {
+        loop {
+            self.skip_bytes_while(|b| matches!(b, 0x09..=0x0D | b' '));
+            match self.peek_byte() {
+                Some(b'/') => {
                     self.next();
                     self.skip_comment()?;
                 }
-                _ => {
-                    break;
-                }
+                Some(b) if !b.is_ascii() => match self.peek() {
+                    Some((_, c)) if crate::char::is_json5_whitespace(c) => {
+                        self.next();
+                    }
+                    _ => return Ok(()),
+                },
+                _ => return Ok(()),
             }
         }
-        Ok(())
     }
 
     // https://spec.json5.org/#comments
     fn skip_comment(&mut self) -> Result<()> {
         let (offset, c) = self.next_or(ErrorCode::EofParsingComment)?;
         match c {
-            '/' => {
-                while let Some((_, c)) = self.next() {
-                    if crate::char::is_json5_line_terminator(c) {
-                        break;
-                    }
+            '/' => loop {
+                self.skip_bytes_while(|b| b.is_ascii() && !matches!(b, b'\n' | b'\r'));
+                match self.next() {
+                    Some((_, c)) if !crate::char::is_json5_line_terminator(c) => {}
+                    _ => break,
                 }
-            }
+            },
             '*' => loop {
+                self.skip_bytes_while(|b| b != b'*');
                 let (_, c) = self.next_or(ErrorCode::EofParsingComment)?;
                 if c == '*' && self.peek().is_some_and(|(_, c)| c == '/') {
                     self.next();
@@ -277,11 +299,9 @@ impl<'de> Deserializer<'de> {
         start: usize,
         mut offset: usize,
     ) -> Result<NumberResult> {
-        while let Some((o, c)) = self.peek()
-            && matches!(c, '+' | '-' | '.' | 'e' | 'E' | '0'..='9')
-        {
-            self.next();
-            offset = o;
+        while let Some(b'+' | b'-' | b'.' | b'e' | b'E' | b'0'..=b'9') = self.peek_byte() {
+            offset = self.offset;
+            self.offset += 1;
         }
 
         Ok(
@@ -343,10 +363,16 @@ impl<'de> Deserializer<'de> {
     }
 
     fn parse_string_characters(&mut self, delimiter: char) -> Result<StringResult<'de>> {
-        let mut owned = None;
+        let mut owned: Option<String> = None;
         let (start, _) = self.peek_or(ErrorCode::EofParsingString)?;
 
         loop {
+            let from = self.offset;
+            self.skip_bytes_while(|b| !matches!(b, b'"' | b'\'' | b'\\' | b'\n' | b'\r'));
+            if let Some(owned) = &mut owned {
+                owned.push_str(&self.input[from..self.offset]);
+            }
+
             let (offset, c) = self.next_or(ErrorCode::EofParsingString)?;
 
             if c == delimiter {
@@ -506,6 +532,10 @@ impl<'de> Deserializer<'de> {
             self.next();
             if let Some(owned) = &mut owned {
                 owned.push(c);
+            } else {
+                self.skip_bytes_while(
+                    |b| matches!(b, b'$' | b'_' | b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z'),
+                );
             }
         }
     }
