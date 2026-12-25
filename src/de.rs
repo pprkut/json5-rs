@@ -63,22 +63,27 @@ impl<'de> Deserializer<'de> {
 }
 
 impl<'de> Deserializer<'de> {
+    #[inline]
     fn next(&mut self) -> Option<(usize, char)> {
         self.char_indices.next()
     }
 
+    #[inline]
     fn peek(&mut self) -> Option<(usize, char)> {
         self.char_indices.peek().copied()
     }
 
+    #[inline]
     fn next_or(&mut self, eof: ErrorCode) -> Result<(usize, char)> {
         self.next().ok_or_else(|| Error::new(eof))
     }
 
+    #[inline]
     fn peek_or(&mut self, eof: ErrorCode) -> Result<(usize, char)> {
         self.peek().ok_or_else(|| Error::new(eof))
     }
 
+    #[inline]
     fn expect_char(
         &mut self,
         expected: char,
@@ -130,7 +135,16 @@ impl<'de> Deserializer<'de> {
     }
 
     // https://spec.json5.org/#white-space
+    #[inline]
     fn skip_whitespace(&mut self) -> Result<()> {
+        match self.peek() {
+            // Most of the time, there's nothing to skip.
+            Some((_, '!'..='.' | '0'..='~')) | None => Ok(()),
+            _ => self.skip_whitespace_and_comments(),
+        }
+    }
+
+    fn skip_whitespace_and_comments(&mut self) -> Result<()> {
         while let Some((_, c)) = self.peek() {
             match c {
                 _ if crate::char::is_json5_whitespace(c) => {
